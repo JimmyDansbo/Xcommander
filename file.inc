@@ -13,8 +13,9 @@ activepart	= foffset+7
 activefileoffset= foffset+8
 activefileid	= foffset+9
 activepathaddr	= foffset+10 ; 2 bytes - VERA BANK will always be 1
+activeinfooffset= foffset+12
 
-file_variables_end = foffset+12
+file_variables_end = foffset+13
 
 listdir:
 	.byte	"$"
@@ -45,10 +46,15 @@ PATH1ADDR	= $1EC00
 PATH2ADDR	= $1EE00
 PATHTMP		= $1F9BF
 
+INFO1OFFS	= $A0
+INFO2OFFS	= $D0
+
+
 ;******************************************************************************
 ;******************************************************************************
 ;******************************************************************************
 listdirlong:
+@currfile=r2h
 	lda	activefileid		; Open command channel
 	ldx	activedev
 	ldy	#0
@@ -63,9 +69,141 @@ listdirlong:
 :	ldx	activefileid
 	jsr	CHKIN
 	jsr	skipheader
-	bcs	@end
+	FBCS	@end
+
 	; list directory
+	stz	@currfile
+	lda	#'"'			; Go to first filename
+	sta	r2l
+	jsr	discardtochar
+	FBCS	@end
+	jsr	seektofile		; Seek to activefileoffset 
+	FBCS	@end
+
+	ldy	#1
+	lda	activex
+	inc
+	VTUI_GOTOXY
+	ldy	VERA_ADDR_M
+	VERA_ADDRSEL 1
+	sty	VERA_ADDR_M
+	lda	activeinfooffset
+	sta	VERA_ADDR_L
+	VERA_ADDRSEL 0
+	VERA_SET_STRIDE 2
+
+@listloop:
+	ldy	cursorwidth
+	dey
+	dey
+@filenameloop:
+	jsr	CHRIN
+	tax
+	jsr	READST
+	cmp	#0
+	beq	:+
+	jmp	closeerr
+:	cpx	#'"'
+	beq	:+
+	txa
+	VTUI_PET2SCR
+	sta	VERA_DATA0
+	dey
+	bne	@filenameloop
+:	;filename done
+	cpy	#0
+	bne	:+
+	lda	#BACKSLASH
+	sta	VERA_DATA0
+	lda	#'"'
+	sta	r2l
+	jsr	discardtochar
+:	lda	#$20
+	sta	r2l
+	jsr	discardwhilechar
+	bcc	:+
+	jmp	closeerr
+:	cpx	#'d'
+	bne	@handleinfo
+	lda	activex
+	asl
+	sta	VERA_ADDR_L
+	lda	#'/'
+	sta	VERA_DATA0
+@handleinfo:
+	lda	#'"'		; This is just to get to the next filename
+	sta	r2l		; and must be changed to actually handle
+	jsr	discardtochar	; gathering date, time and size information
+	bcs	@end
+	inc	VERA_ADDR_M	; Goto next line
+	lda	activex
+	inc
+	asl
+	sta	VERA_ADDR_L
+	bra	@listloop
+
+
 @end:	jmp	closeerr
+
+;******************************************************************************
+; Search through files until filenumber in activefileoffset is reached
+;******************************************************************************
+; INPUT:	activefileoffset
+; USES:		.A, r2l & r2h
+;******************************************************************************
+seektofile:
+@currfile=r2h
+	lda	activefileoffset
+	cmp	@currfile
+	bne	:+
+	clc
+	rts
+:	inc	@currfile
+	jsr	skipfile
+	bcc	seektofile
+	rts
+
+;******************************************************************************
+; Read from input stream until next filename is reached
+;******************************************************************************
+; USES:		.A & r2l
+;******************************************************************************
+skipfile:
+	lda	#'"'
+	sta	r2l
+	jsr	discardtochar
+	bcc	:+
+	rts
+:	lda	#0
+	sta	r2l
+	jsr	discardtochar
+	bcc	:+
+	rts
+:	lda	#'"'
+	sta	r2l
+	jmp	discardtochar
+
+;******************************************************************************
+; Read characters from an open input stream, keep reading while the character
+; is the same as stored in r2l
+;******************************************************************************
+; INPUT:	r2l = character
+; OUTPUT:	.C set on error
+;		.A = errorcode on error
+; USES:		.A
+;******************************************************************************
+discardwhilechar:
+	jsr	CHRIN		; Read character and save it in .Y
+	tax			; while reading error status
+	jsr	READST		; If no error, we can continue
+	cmp	#0
+	beq	:+
+	sec			; Otherwise, set .C and exit
+	rts
+:	cpx	r2l		; Have we found the character?
+	beq	discardwhilechar; If not, keep reading
+	clc
+	rts	
 
 ;******************************************************************************
 ; Read characters from an open input stream until a specific character is
@@ -74,6 +212,7 @@ listdirlong:
 ; INPUTS:	r2l = character to search for
 ; OUTPUTS:	.C set on error
 ;		.A = errorcode on error
+; USES:		.A
 ;******************************************************************************
 discardtochar:
 	jsr	CHRIN		; Read character and save it in .Y
@@ -96,9 +235,10 @@ discardtochar:
 ;******************************************************************************
 ; OUTPUT:	.C set on error
 ;		.A READST-error code if error otherwise 0
+; USES:		.A
 ;******************************************************************************
 skipheader:
-	lda	#'"'
+	lda	#$22			; Quotation mark
 	sta	r2l
 	jsr	discardtochar
 	bcc	@zero
@@ -143,7 +283,45 @@ getcurpart:
 	rts
 @err:	sec				; Show error has occurred
 	rts
-	
+
+;******************************************************************************
+;
+;******************************************************************************
+; INPUT:	.X/.Y = address of command
+;		.A length of command
+;******************************************************************************
+doscmd:	
+	phy				; Save address and length of command
+	phx
+	pha
+	lda	activefileid		; Open command channel
+	ldx	activedev
+	ldy	#15
+	jsr	SETLFS
+	pla				; Command length
+	plx				; #<addr
+	ply				; #>addr
+	jsr	SETNAM
+	jsr	OPEN
+	bcc	:+			; Exit on error
+	rts
+:	ldx	activefileid
+	jsr	CHKIN
+:	jsr	CHRIN			; need to handle output !!!!!!!!
+	jsr	READST
+	cmp	#0
+	beq	:-
+	pha				; Save error status to close drive
+	lda	activefileid
+	jsr	CLOSE
+	jsr	CLRCHN
+	pla				; Get error status
+	cmp	#0			
+	bne	@err
+	clc				; Show now error
+	rts
+@err:	sec				; Show error has occurred
+	rts
 
 ;******************************************************************************
 ; Get current directory and write it to the path addr of the currently
@@ -179,7 +357,6 @@ getcurdir:
 	; before exiting this function
 	ldx	activefileid		; Ensure channel is input
 	jsr	CHKIN
-
 	jsr	skipheader
 	bcs	@end
 
@@ -223,14 +400,10 @@ getcurdir:
 
 @end:	pha				; Save possible error code
 	; Copy temp VRAM buffer to real VRAM path addr
-	lda	VERA_CTRL		; Save VERA_CTRL
-	pha
-	ora	#$01			; ADDRSEL=1
-	sta	VERA_CTRL
+	VERA_ADDRSEL 1
 	lda	#$11			; Increment 1 on VERA_DATA1 access
 	sta	VERA_ADDR_H
-	pla				; Restore VERA_CTRL
-	sta	VERA_CTRL
+	VERA_ADDRSEL 0
 	lda	VERA_DATA1		; Move to starting byte of path
 
 	lda	#$11			; Increment 1 on VERA_DATA0 access

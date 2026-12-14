@@ -3,6 +3,7 @@
 .segment "ONCE"
 .segment "CODE"
 
+.include "farbranch.inc"
 .include "cx16.inc"
 .include "vera0.9.inc"
 .include "vtuilib-ca65.inc"
@@ -22,7 +23,11 @@ main_vars_end	= moffset+44	; temporary variable that can just bre replaced
 ;******************************************************************************
 main:
 	jsr	initvars
-	jsr	getcurdir
+
+	jsr	getscreenmode
+	jsr	clrscr
+	jsr	drawboxs
+
 	; Save address of original IRQ handler
 	lda	$314
 	sta	old_irq_handler
@@ -36,17 +41,41 @@ main:
 	sta	$315
 	cli
 
-	jsr	getscreenmode
-	jsr	clrscr
-
-	jsr	drawboxs
-	ldx	hilightcol
-	jsr	updatecursor
-
 	; Empty keyboard buffer
 :	jsr	GETIN
 	cmp	#0
 	bne	:-
+
+	ldx	activedev
+	jsr	drivepresent
+	bcs	@nodrive1
+	jsr	getcurpart
+	jsr	getcurdir
+
+	bra	:+
+@part2:	.byte "cp 2"
+@part3: .byte "cp 3"
+:	sec
+	jsr	swapvars
+	lda	#4
+	ldx	#<@part2
+	ldy	#>@part2
+	jsr	doscmd
+	jsr	listdirlong
+	clc
+	jsr	swapvars
+	lda	#4
+	ldx	#<@part3
+	ldy	#>@part3
+	jsr	doscmd
+	jsr	listdirlong
+	sec
+	jsr	swapvars
+
+@nodrive1:
+
+	ldx	hilightcol
+	jsr	updatecursor
 
 	; print menu
 @startmenu:
@@ -122,6 +151,8 @@ swapvars:
 	sta	file1offset
 	lda	file2offset		; Retrieve panel2 file offset
 	sta	activefileoffset
+	lda	#INFO2OFFS		; Set panel2 info offset
+	sta	activeinfooffset
 	rts
 @activate_panel1:
 	lda	#1
@@ -144,6 +175,8 @@ swapvars:
 	sta	file2offset
 	lda	file1offset		; Retrieve panel1 file offset
 	sta	activefileoffset
+	lda	#INFO1OFFS		; Set panel1 info offset
+	sta	activeinfooffset
 	rts
 
 ;******************************************************************************
@@ -273,6 +306,9 @@ initvars:
 	stz	file1offset
 	stz	file2offset
 	stz	activefileoffset
+	lda	#INFO1OFFS
+	sta	activeinfooffset
+
 
 	; File-/device-id's, partitions and paths
 	sta	part1			; Partition# active on panel 1
